@@ -124,7 +124,7 @@ export function voiceStatusHTML(room, uid, v) {
   if (!others.length) { key = 'voiceAlone'; cls = ''; }
   else if (!v.micOk) { key = 'voiceNoMic'; cls = 'bad'; }
   else if (live.length < others.length) { key = 'voiceWaitMic'; cls = ''; n = others.length - live.length; }
-  else if (v.connected < live.length) { key = 'voiceLinking'; cls = ''; }
+  else if (v.connected < live.length) { key = v.slow ? 'voiceSlow' : 'voiceLinking'; cls = v.slow ? 'bad' : ''; }
   return `<p class="vstatus ${cls}" role="status">${t(key, { n })}</p>`;
 }
 

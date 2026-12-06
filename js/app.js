@@ -128,11 +128,16 @@ async function leaveVoice() {
 }
 async function rejoinVoice() { await leaveVoice(); await joinVoice(); }   // e.g. the mic permission was refused the first time
 
-function toggleMic() {
+async function toggleMic() {
   const v = S.voice; if (!v) return;
   const st = v.status();
   if (!st.speak) return toast(`${t('micTitle')}: ${t('micLocked')}`);
-  if (!st.micOk) return rejoinVoice();
+  if (!st.micOk) {
+    // no mic yet (the permission was refused, or the mic was taken away): ask for it again; if the browser still says no, say where to allow it
+    await rejoinVoice();
+    if (S.voice && !S.voice.status().micOk) toast(t('micDenied'));
+    return;
+  }
   v.setUserMuted(!st.userMuted);
 }
 function toggleEar() {
@@ -171,6 +176,9 @@ function renderWorldHost(c, role) {
   if (!main) return;
   if (S.w3 && !S.w3.host.isConnected) worldStop();           // the page was redrawn (language / theme): build the world again
   let host = main.querySelector('.w3host');
+  if (host && !S.w3 && !S.w3Busy && !host.querySelector('.w3load')) {   // a world that was stopped (lost graphics): show "loading" while it is rebuilt
+    host.insertAdjacentHTML('beforeend', `<div class="w3load">${t('w3Loading')}</div>`);
+  }
   if (!host) {
     main.innerHTML = `<div class="w3host">${V.roleTagHTML(role)}<div class="w3load">${t('w3Loading')}</div></div>`;
     host = main.firstChild; host.dataset.role = role; S.regions.main = 'w3';
@@ -194,6 +202,8 @@ async function ensureWorld(host) {
       onReveal: (txt) => (txt == null ? hideReveal() : showReveal(txt)),
       onBuzz: buzz,
       onPose: sendPose,
+      // the phone took the graphics away (common after the app was in the background): build the world again instead of a black screen
+      onLost: () => setTimeout(() => { if (S.w3 && S.w3.ctl === ctl) { worldStop(); if (S.screen === 'play') renderPlay(); } }, 250),
     });
     const load = host.querySelector('.w3load'); if (load) load.remove();
     S.w3 = { ctl, host, bookKey: '' };
@@ -209,7 +219,7 @@ function renderWorld(c, role) {
   S.w3.ctl.update(Sc.worldModel(c, role, S.ev));
   S.w3.ctl.setPoses(S.room.pose || null);
 }
-// what I am doing in the world (the Mute's hands and head, the Deaf's head) is shared, so the others see it on my character
+// what I am doing in the world (the Mute's hands and head, the Deaf's and the Blind's head) is shared, so the others see it on my character
 function sendPose(role, pose) {
   if (!S.net || !S.code || !myRoles().includes(role)) return;
   S.net.set(`rooms/${S.code}/pose/${role}`, pose);
@@ -258,9 +268,13 @@ function renderHome() {
   });
 }
 function renderLobby() {
-  S.skel = 'lobby';
   if (S.voice) S.voice.setRules({ speak: true, hear: true });     // between rounds everybody can talk and hear
-  app.innerHTML = V.lobbyHTML(S.room, S.code, S.uid, S.local, S.vs, !!S.profile && !S.local, effView(), S.no3d);
+  // The room changes many times a second while the voice links are made (and while the others move in the 3D world).
+  // Redrawing the same lobby every time swallowed taps (the button under the finger was replaced): redraw only real changes.
+  const html = V.lobbyHTML(S.room, S.code, S.uid, S.local, S.vs, !!S.profile && !S.local, effView(), S.no3d);
+  if (S.skel === 'lobby' && S.lobbyHTML === html && app.firstChild) return;
+  S.skel = 'lobby'; S.lobbyHTML = html;
+  app.innerHTML = html;
 }
 
 function region(id, html, key) {
@@ -308,7 +322,8 @@ function renderPlay() {
     const gs = document.getElementById('gstrip'); if (gs) gs.scrollLeft = gs.scrollWidth;      // the newest signal is always in view
   }
   // online with a working mic people TALK: the typed-message box is only for practice (one phone) or when the voice is not available
-  const talking = !S.local && !!S.vs.joined && S.vs.micOk !== false;
+  // (no mic, or the links between the phones cannot be made on this network: without the box nobody could talk at all)
+  const talking = !S.local && !!S.vs.joined && S.vs.micOk !== false && !S.vs.slow;
   region('log', role === 'deaf' ? V.deafHTML() : talking || (role === 'mute' && !chat.length) ? '' : V.logHTML(chat, players));
   region('say', role === 'mute' ? V.muteHTML() : talking ? V.speakHTML() : V.sayHTML());
   // The 5-second "get ready" sheet is drawn ONCE per round (its key has no digits) and only the number is patched in place;
@@ -336,10 +351,21 @@ function updateClock(c) {
 }
 
 // sounds + shake for every player, driven by state changes
+// a won round opens the next level (my own progress; the host also opens it for the whole room)
+function wonRound(c) {
+  if (S.local) return;                                // practice never changes the progress
+  const nxt = Math.min(E.LEVEL_COUNT, c.r.level + 1);
+  saveProgress(nxt);
+  // the host opens the next level for the whole room and pre-selects it for the level list
+  if (S.room.host === S.uid && unlockedOf(S.room) < nxt) S.net.update(`rooms/${S.code}`, { unlocked: nxt, level: nxt });
+}
 function fx(c) {
   const g = c.game;
   if (S.prevRound !== c.r.id) {
-    Object.assign(S, { prevRound: c.r.id, prevStrikes: g.strikes, prevCur: g.cur, endSounded: false, lastSec: -1, ev: null });
+    // first look at this round (a new round, or a refresh): a round that is already over is not celebrated / blown up again
+    const over = g.status !== 'playing';
+    Object.assign(S, { prevRound: c.r.id, prevStrikes: g.strikes, prevCur: g.cur, endSounded: over, lastSec: -1, ev: null });
+    if (over && g.status === 'won') wonRound(c);
     return;
   }
   if (g.status === 'playing') {
@@ -351,15 +377,7 @@ function fx(c) {
   S.prevStrikes = g.strikes; S.prevCur = g.cur;
   if (g.status !== 'playing' && !S.endSounded) {
     S.endSounded = true;
-    if (g.status === 'won') {
-      sound.win();
-      const nxt = Math.min(E.LEVEL_COUNT, c.r.level + 1);
-      if (!S.local) {                                   // practice never changes the progress
-        saveProgress(nxt);
-        // the host opens the next level for the whole room and pre-selects it for the level list
-        if (S.room.host === S.uid && unlockedOf(S.room) < nxt) S.net.update(`rooms/${S.code}`, { unlocked: nxt, level: nxt });
-      }
-    } else sound.boom();
+    if (g.status === 'won') { sound.win(); wonRound(c); } else sound.boom();
     releaseWake();
   }
   const rem = E.remainingMs(g, c.now);
@@ -489,6 +507,7 @@ function cleanPoses(p) {
   const out = {};
   if (isObj(p.mute)) out.mute = { d: p.mute.d ? 1 : 0, h: [asInt(Array.isArray(p.mute.h) && p.mute.h[0], 0, 127, 0), asInt(Array.isArray(p.mute.h) && p.mute.h[1], 0, 127, 0)], y: asNum(p.mute.y, 4), p: asNum(p.mute.p, 4) };
   if (isObj(p.deaf)) out.deaf = { y: asNum(p.deaf.y, 4), p: asNum(p.deaf.p, 4) };
+  if (isObj(p.blind)) out.blind = { y: asNum(p.blind.y, 4), p: asNum(p.blind.p, 4) };
   return out;
 }
 // players without a name are leftovers (a late "disconnect" write for someone who already left): never show or count them
@@ -528,9 +547,19 @@ function onRoom(raw) {
   syncLevels(room);
   watchSignals(room);
   if (S.voice) S.voice.sync(room.players);
-  if (room.players[S.uid].online === false) S.net.set(`rooms/${S.code}/players/${S.uid}/online`, true);
+  // The server wrote "offline" for us (the connection dropped for a moment, or a late write from the old page after a reload).
+  // A disconnect write happens only once, so it is armed again here: otherwise the next time we really leave (the app is
+  // closed) nobody would know, and the others would keep a ghost player and keep calling a phone that is gone.
+  if (room.players[S.uid].online === false) {
+    S.net.set(`rooms/${S.code}/players/${S.uid}/online`, true);
+    armDisconnect(`rooms/${S.code}/players/${S.uid}/online`, false);
+  }
   // a reload (or a late "disconnect" from the old page) can clear our voice flag: put it back, others look at it
-  if (S.voice && S.vs.joined && room.players[S.uid].voice !== true) S.net.set(`rooms/${S.code}/players/${S.uid}/voice`, true);
+  if (S.voice && S.vs.joined && room.players[S.uid].voice !== true) {
+    S.net.set(`rooms/${S.code}/players/${S.uid}/voice`, true);
+    armDisconnect(`rooms/${S.code}/players/${S.uid}/voice`, false);
+  }
+  checkHost(room);
   if (S.voiceAuto && !S.voice && !S.vs.connecting) { S.voiceAuto = false; joinVoice(); }
   S.screen = room.phase === 'play' && room.round ? 'play' : 'lobby';
   render();
@@ -538,10 +567,28 @@ function onRoom(raw) {
 
 // level progress: every device remembers the highest unlocked level; an old room without one gets it from its host
 function syncLevels(room) {
-  if (S.local || S.profile) return;                          // practice: all open; an account keeps its own progress                                       // practice: all levels open, progress untouched
+  if (S.local || S.profile) return;                          // practice: all levels open, progress untouched; an account keeps its own progress
   if (room.unlocked) saveProgress(room.unlocked);
   else if (room.host === S.uid) S.net.set(`rooms/${S.code}/unlocked`, progress());
 }
+// The host closed the app (or lost the connection for good): only the host can start a round, so the room would be stuck.
+// After a grace period (a short drop comes back by itself) the first player who is still online takes over.
+let hostTimer = 0;
+function checkHost(room) {
+  const h = room.players[room.host];
+  if (S.local || (h && h.online !== false)) { clearTimeout(hostTimer); hostTimer = 0; return; }
+  if (hostTimer) return;
+  hostTimer = setTimeout(() => {
+    hostTimer = 0;
+    const r = S.room;
+    if (!r || S.leaving || !S.code) return;
+    const hh = r.players[r.host];
+    if (hh && hh.online !== false) return;
+    const first = sortedIds(r.players).find((id) => r.players[id].online !== false);
+    if (first === S.uid) S.net.set(`rooms/${S.code}/host`, S.uid);
+  }, 10000);
+}
+
 // The Mute removed a signal: the others get a notice (the signals box is highlighted for a few seconds)
 function watchSignals(room) {
   const gn = room.gnote && room.gnote.t ? room.gnote.t : 0;
@@ -556,6 +603,7 @@ function watchSignals(room) {
 }
 
 function resetToHome() {
+  clearTimeout(hostTimer); hostTimer = 0;
   if (S.unsub) S.unsub();
   if (S.net && !S.local) disarmDisconnect();
   if (S.voice) { S.voice.leave(); S.voice = null; }
@@ -596,9 +644,18 @@ async function joinRoom(forced) {
     if (!room) return fail('errNotFound');
     const players = cleanRoom(room).players;
     if (!players[S.uid]) {
-      if (Object.keys(players).length >= 3) return fail('errFull');
+      const ids = Object.keys(players);
+      // a player who closed the app stays in the list as "offline": in the lobby his place goes to whoever comes in
+      const gone = ids.length >= 3 ? ids.find((id) => players[id].online === false) : null;
+      if (ids.length >= 3 && !(gone && room.phase !== 'play')) return fail(room.phase === 'play' ? 'errStarted' : 'errFull');
       if (room.phase === 'play') return fail('errStarted');
-      await S.net.set(`rooms/${code}/players/${S.uid}`, { name, joinedAt: S.net.now(), online: true });
+      const me = { name, joinedAt: S.net.now(), online: true };
+      if (gone) {
+        const upd = { [`players/${gone}`]: null, [`players/${S.uid}`]: me };
+        for (const r of E.ROLES) if (room.picks && room.picks[r] === gone) upd[`picks/${r}`] = null;
+        if (room.host === gone) upd.host = ids.find((id) => id !== gone && players[id].online !== false) || S.uid;
+        await S.net.update(`rooms/${code}`, upd);
+      } else await S.net.set(`rooms/${code}/players/${S.uid}`, me);
     }
     enter(code);
   } catch (e) { fail('errNet'); }
@@ -1036,13 +1093,20 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('pointerdown', () => { if (S.voice && S.vs.blocked) S.voice.resumeAudio(); }, true);
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; if (S.screen === 'home') render(); });
 window.addEventListener('appinstalled', () => { S.installEvt = null; if (S.screen === 'home') render(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.screen === 'play') requestWake(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (S.screen === 'play') requestWake();
+  if (S.voice) S.voice.resume();                    // back from another app: the mic and the others' voices come back
+});
 
 // ---------------------------------------------------------------- the Blind's touch screen
 // A short tap does the thing. Holding a finger on an element for a moment does NOT do it: it shows the number the braille
 // stands for (so you can check what you are touching). The big button is different: it reports how long it was held.
 const LONG_PRESS = 450;
-const tactState = { el: null, id: null, t0: 0, timer: 0, revealed: false };
+// A finger that slides away (feeling across the wires, or a scroll) does nothing: before, lifting it anywhere fired the thing
+// it first touched (a wire got cut by a finger that was only exploring). Holding the big button allows a bigger wobble.
+const SLIDE_PX = 14; const SLIDE_PX_HOLD = 44;
+const tactState = { el: null, id: null, t0: 0, timer: 0, revealed: false, x: 0, y: 0, moved: false };
 let revealEl = null;
 function showReveal(txt, wide) {
   if (!revealEl) { revealEl = document.createElement('div'); revealEl.className = 'reveal'; revealEl.setAttribute('aria-hidden', 'true'); document.body.appendChild(revealEl); }
@@ -1062,18 +1126,18 @@ function tactAction(el, held) {
 }
 const buzz = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) { /* ignore */ } };
 function tactEnd(fire) {
-  const { el, t0, revealed } = tactState;
+  const { el, t0, revealed, moved } = tactState;
   clearTimeout(tactState.timer);
   if (revealEl) revealEl.classList.remove('on');
   if (el) el.classList.remove('down', 'held');
-  Object.assign(tactState, { el: null, id: null, revealed: false });
-  if (fire && el && !revealed) tactAction(el, Date.now() - t0);
+  Object.assign(tactState, { el: null, id: null, revealed: false, moved: false });
+  if (fire && el && !revealed && !moved) tactAction(el, Date.now() - t0);
 }
 document.addEventListener('pointerdown', (e) => {
   const el = e.target.closest('[data-tact]');
   if (!el || e.button > 0) return;
   tactEnd(false);
-  Object.assign(tactState, { el, id: e.pointerId, t0: Date.now(), revealed: false });
+  Object.assign(tactState, { el, id: e.pointerId, t0: Date.now(), revealed: false, x: e.clientX, y: e.clientY, moved: false });
   try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   if (el.dataset.tact === 'btn') {
     el.classList.add('down');
@@ -1081,6 +1145,14 @@ document.addEventListener('pointerdown', (e) => {
   } else if (el.dataset.reveal) {
     tactState.timer = setTimeout(() => { tactState.revealed = true; showReveal(el.dataset.reveal); buzz(20); }, LONG_PRESS);
   }
+}, true);
+document.addEventListener('pointermove', (e) => {
+  const s = tactState;
+  if (!s.el || e.pointerId !== s.id || s.moved || s.revealed) return;
+  const lim = s.el.dataset.tact === 'btn' ? SLIDE_PX_HOLD : SLIDE_PX;
+  if (Math.hypot(e.clientX - s.x, e.clientY - s.y) <= lim) return;
+  s.moved = true; clearTimeout(s.timer);
+  s.el.classList.remove('down', 'held');
 }, true);
 document.addEventListener('pointerup', (e) => { if (tactState.el && e.pointerId === tactState.id) tactEnd(true); }, true);
 document.addEventListener('pointercancel', (e) => { if (tactState.el && e.pointerId === tactState.id) tactEnd(false); }, true);

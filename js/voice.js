@@ -27,15 +27,21 @@ export async function resolveIce(cfg = { stun: ICE_SERVERS, fixed: TURN_SERVERS,
   } catch (e) { return list; } finally { clearTimeout(timer); }
 }
 
+const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const STUCK_MS = 8000;                // a link that has been down this long is rebuilt (a short drop usually comes back by itself)
+const SLOW_MS = 20000;                // nobody got through for this long: the network probably blocks direct links (needs TURN)
+
 export function createVoice(net, code, uid, onChange) {
   const base = `rooms/${code}/rtc`;
-  const peers = new Map();            // remoteUid -> { pc, cid, audio, pending, outbox, ready, created }
+  const peers = new Map();            // remoteUid -> { pc, cid, audio, pending, outbox, ready, created, downSince }
   const early = new Map();            // "uid:cid" -> ICE messages that arrived before their offer
   const seen = new Set();
+  const waiting = new Map();          // remoteUid -> since when we have been trying to reach them (kept across rebuilt links)
   let stream = null; let track = null; let ice = ICE_SERVERS;
   let joined = false; let micOk = false; let userMuted = false; let userDeaf = false; let blocked = false;
   let rules = { speak: true, hear: true };
   let lastPlayers = {}; let unsub = null; let timer = null; let chain = Promise.resolve();
+  let recovering = null; let wasSlow = false;
 
   // ---- level meters (Web Audio analysers; nothing is played through them)
   let actx = null;
@@ -75,10 +81,12 @@ export function createVoice(net, code, uid, onChange) {
 
   // `speak` / `hear` are what the game's rules allow; `userMuted` / `userDeaf` are the player's own on/off switches.
   // A sense is live only when the game allows it AND the player did not switch it off.
+  const isSlow = () => [...waiting.values()].some((t) => Date.now() - t > SLOW_MS);
   const status = () => ({
     joined, micOk, userMuted, userDeaf, blocked, speak: rules.speak, hear: rules.hear,
     micLive: micOk && rules.speak && !userMuted, earLive: rules.hear && !userDeaf,
     total: peers.size, connected: [...peers.values()].filter((p) => p.pc.connectionState === 'connected').length,
+    slow: isSlow(),
   });
   const emit = () => { if (onChange) onChange(status()); };
 
@@ -97,7 +105,8 @@ export function createVoice(net, code, uid, onChange) {
 
   function makePeer(id, cid) {
     const pc = new RTCPeerConnection({ iceServers: ice });
-    const peer = { pc, cid, audio: null, pending: [], outbox: [], ready: false, created: Date.now() };
+    const peer = { pc, cid, audio: null, pending: [], outbox: [], ready: false, created: Date.now(), downSince: Date.now() };
+    if (!waiting.has(id)) waiting.set(id, Date.now());
     if (track) pc.addTrack(track, stream); else pc.addTransceiver('audio', { direction: 'recvonly' });
     pc.onicecandidate = (e) => {
       if (!e.candidate) return;
@@ -106,7 +115,7 @@ export function createVoice(net, code, uid, onChange) {
     };
     pc.ontrack = (e) => {
       const a = peer.audio || new Audio();
-      a.autoplay = true; a.playsInline = true;
+      a.autoplay = true; a.playsInline = true; a.setAttribute('playsinline', '');
       a.srcObject = e.streams[0] || new MediaStream([e.track]);
       a.muted = !rules.hear || userDeaf;
       peer.audio = a;
@@ -114,7 +123,9 @@ export function createVoice(net, code, uid, onChange) {
       a.play().then(() => { if (blocked) { blocked = false; emit(); } }).catch(() => { blocked = true; emit(); });
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') close(id, pc);
+      const st = pc.connectionState;
+      if (st === 'connected') { peer.downSince = 0; waiting.delete(id); } else if (!peer.downSince) peer.downSince = Date.now();
+      if (st === 'failed' || st === 'closed') close(id, pc);
       else emit();
     };
     peers.set(id, peer);
@@ -186,11 +197,45 @@ export function createVoice(net, code, uid, onChange) {
     lastPlayers = players || {};
     if (!joined) return;
     const want = new Set(Object.keys(lastPlayers).filter((id) => id !== uid && lastPlayers[id].voice === true));
+    for (const id of [...waiting.keys()]) if (!want.has(id)) waiting.delete(id);
     for (const id of want) if (!peers.has(id) && uid < id) startCall(id);       // the smaller uid always makes the offer
     for (const [id, p] of [...peers]) {
       if (!want.has(id)) close(id);
-      else if (p.pc.connectionState !== 'connected' && Date.now() - p.created > 12000) close(id); // stuck: retry
+      // stuck: rebuild it. A link that worked and only dropped gets a few seconds to come back on its own first.
+      else if (p.pc.connectionState !== 'connected' && p.downSince && Date.now() - p.downSince > STUCK_MS && Date.now() - p.created > 12000) close(id);
     }
+    // the mic died while the page was in the background (another app took it, the phone locked it): get it back
+    if (track && track.readyState === 'ended' && !(typeof document !== 'undefined' && document.hidden)) recoverMic();
+    const slow = isSlow();
+    if (slow !== wasSlow) { wasSlow = slow; emit(); }
+  }
+
+  // A new microphone track replaces the dead one on every link (no new handshake needed). If the mic cannot be had again,
+  // the mic button says so ("no mic") and a tap on it starts the voice over.
+  function watchTrack(tr) {
+    tr.addEventListener('ended', () => { if (tr === track && !(typeof document !== 'undefined' && document.hidden)) recoverMic(); });
+  }
+  function recoverMic() {
+    if (recovering || !joined) return recovering;
+    const old = track;
+    recovering = (async () => {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: MIC });
+        const tr = s.getAudioTracks()[0];
+        if (!tr || !joined) { s.getTracks().forEach((x) => x.stop()); if (!tr) throw new Error('no track'); return; }
+        if (stream) stream.getTracks().forEach((x) => x.stop());
+        stream = s; track = tr; micOk = true; watchTrack(tr);
+        addMeter('me', s);
+        for (const p of peers.values()) {
+          const snd = p.pc.getSenders().find((x) => x.track === old || (x.track && x.track.kind === 'audio'));
+          if (snd) { try { await snd.replaceTrack(tr); } catch (e) { /* that link is rebuilt by sync() */ } }
+        }
+        applyRules(true);
+      } catch (e) {
+        if (track === old) { micOk = false; track = null; if (stream) stream.getTracks().forEach((x) => x.stop()); stream = null; dropMeter('me'); }
+      } finally { recovering = null; emit(); }
+    })();
+    return recovering;
   }
 
   return {
@@ -198,8 +243,9 @@ export function createVoice(net, code, uid, onChange) {
       if (joined) return status();
       const iceP = resolveIce().then((l) => { ice = l; });          // asked in parallel with the mic permission
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: MIC });
         track = stream.getAudioTracks()[0]; micOk = !!track;
+        if (track) watchTrack(track);
         addMeter('me', stream);
       } catch (e) { micOk = false; stream = null; track = null; }
       await iceP;
@@ -223,6 +269,13 @@ export function createVoice(net, code, uid, onChange) {
       peers.forEach((p) => p.audio && p.audio.play().then(() => { blocked = false; emit(); }).catch(() => {}));
     },
     wake() { if (actx && actx.state === 'suspended') actx.resume().catch(() => {}); },       // called on every tap: a tap is what lets the browser start audio
+    // back from the background: a mic the system took away is fetched again, and audio that was paused is played again
+    resume() {
+      if (!joined) return;
+      if (track && track.readyState === 'ended') recoverMic();
+      peers.forEach((p) => { if (p.audio && p.audio.paused) p.audio.play().catch(() => {}); });
+    },
+    recoverMic,
     // { me, ear, <uid>: ... } each 0..1. A muted / locked mic and silenced headphones read 0, so the bars never show
     // something the rules say this player cannot do (the Deaf must not see "somebody is talking").
     levels() {
@@ -247,7 +300,7 @@ export function createVoice(net, code, uid, onChange) {
       [...meters.keys()].forEach(dropMeter);
       if (actx) { try { actx.close(); } catch (e) { /* ignore */ } actx = null; }
       if (stream) stream.getTracks().forEach((t) => t.stop());
-      stream = null; track = null; micOk = false; blocked = false;
+      stream = null; track = null; micOk = false; blocked = false; waiting.clear(); wasSlow = false;
       try { await net.remove(`${base}/${uid}`); } catch (e) { /* room may be gone */ }
       emit();
     },

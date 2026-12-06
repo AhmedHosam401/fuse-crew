@@ -324,7 +324,8 @@ body.playing { background: var(--bg); }
 .tsq:active, .tcirc:active, .tkey:active { background: rgba(255, 255, 255, .07); }
 .tsq.done { border-color: #335a47; opacity: .4; pointer-events: none; }
 .tbigwrap { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 6px 0; }
-.tbig { width: 176px; height: 176px; border-radius: 50%; border: 2px solid #4a5068; display: flex; align-items: center; justify-content: center; transition: border-color .12s, border-width .12s; }
+/* touch-action: none — holding the big button can take seconds; a finger that drifts a little must not turn the hold into a scroll (the browser would cancel the press) */
+.tbig { width: 176px; height: 176px; border-radius: 50%; border: 2px solid #4a5068; display: flex; align-items: center; justify-content: center; transition: border-color .12s, border-width .12s; touch-action: none; }
 .tring { width: 128px; height: 128px; border-radius: 50%; border: 2px dashed #2e3242; transition: transform .12s, border-color .12s; }
 .tbig.down .tring { border-color: #8a90a8; transform: scale(.94); }
 .tbig.held { border-color: #d6d9e6; border-width: 4px; }
@@ -338,7 +339,7 @@ body.playing { background: var(--bg); }
   display: none; align-items: center; justify-content: center; font-size: 92px; font-weight: 900; z-index: 30; pointer-events: none; direction: ltr; }
 .reveal.on { display: flex; }
 .reveal.time { width: min(260px, 80vw); height: 120px; border-radius: 34px; font-size: 64px; font-variant-numeric: tabular-nums; }
-.timer[data-clock] { cursor: pointer; padding: 10px 16px; margin: -10px -16px; -webkit-touch-callout: none; touch-action: manipulation; }
+.timer[data-clock] { cursor: pointer; padding: 10px 16px; margin: -10px -16px; -webkit-touch-callout: none; touch-action: none; }
 
 /* ---------- MUTE: the manual is a book ---------- */
 .book { background: var(--surface); border-radius: 22px; box-shadow: var(--shadow); border: 1px solid color-mix(in srgb, var(--line) 55%, transparent); overflow: hidden; display: flex; flex-direction: column; }
@@ -646,7 +647,7 @@ html[dir="rtl"] .bk3d { direction: rtl; }
 .bk3d[data-strikes="0"] .ltable[data-s="0"], .bk3d[data-strikes="1"] .ltable[data-s="1"], .bk3d[data-strikes="2"] .ltable[data-s="2"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
 .bk3d[data-strikes="0"] .ltable[data-s="0"] em, .bk3d[data-strikes="1"] .ltable[data-s="1"] em, .bk3d[data-strikes="2"] .ltable[data-s="2"] em { display: block; }
 
-/* the Mute's little helpers over the 3D world: a hint that fades away, and the sign buttons when the book is down */
+/* little helpers over the 3D world: a hint that fades away, the Mute's sign buttons when the book is down, the look-ahead button */
 .w3host[data-tiny="1"] .sc-tag { display: none; }
 .w3hud { position: absolute; inset: 0; z-index: 4; pointer-events: none; direction: rtl; }
 html[lang="en"] .w3hud { direction: ltr; }
@@ -656,6 +657,15 @@ html[lang="en"] .w3hud { direction: ltr; }
   border: 1px solid rgba(255, 255, 255, .14); animation: w3fade 9s ease forwards; pointer-events: none;
 }
 .w3hud[data-mode="desk"] .w3hint { animation-duration: 12s; bottom: auto; top: 80px; }
+.w3hud:not([data-mode="desk"]) .w3hint { max-width: calc(100% - 112px); }        /* room for the look-ahead button in the corner */
+/* look straight ahead again (shown only while the head is turned away) */
+.w3center {
+  position: absolute; bottom: 8px; inset-inline-end: 8px; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; padding: 0;
+  border: 1px solid rgba(255, 255, 255, .25); background: rgba(10, 12, 20, .72); color: #fff; cursor: pointer; pointer-events: auto;
+  backdrop-filter: blur(4px); touch-action: manipulation;
+}
+.w3center[hidden] { display: none; }
+.w3center:active { background: rgba(60, 66, 96, .9); }
 @keyframes w3fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
 .w3signs { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; pointer-events: auto; direction: ltr; }
 .w3signs[hidden] { display: none; }
