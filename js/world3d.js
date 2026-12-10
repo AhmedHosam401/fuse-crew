@@ -1,16 +1,16 @@
 // world3d.js — the 3D way to play: one small workshop, three people, and the puzzle is made of real objects. Loaded only when somebody
 // picks "3D".
 //
-//   The bomb stands on a round table in the middle of the room and the three sit around it, a third of the circle apart, so each one
-//   sees the other two across the table (and anybody can drag to look around the room).
-//   Blind — IS the one with his hands on the bomb (he cuts the wires and presses the buttons), but in the dark: the bomb is only a
-//           faint outline with the module's parts on it as touchable shapes + braille. A tap does the thing (the wire really snaps),
-//           a long press shows the number, the big button reports how long it was held.
-//   Deaf  — sits where the bomb's sloped panel faces and SEES it, with the module built from real, coloured parts. Across the table he
-//           sees the Blind (hands resting on the table beside the bomb) on his right and the Mute on his left.
-//   Mute  — reads a real open book (two pages, he turns them). A long press puts the book down in front of him: he
-//           sees the table, the back of the bomb, the Deaf and the Blind, has two hands with five fingers to make numbers and signs
-//           with, and turns his head by dragging. The Deaf sees all of that on his character, and the Mute sees the Deaf's head.
+//   The bomb stands on a round table in the middle of the room and the three sit around it (anybody can drag to look around the room).
+//   Blind — sits right in front of the bomb's panel and IS the one with his hands on it (he cuts the wires and presses the buttons),
+//           but in the dark: the bomb is only a faint outline with the module's parts on it as touchable shapes + braille. A tap does
+//           the thing (the wire really snaps), a long press shows the number, the big button reports how long it was held.
+//   Deaf  — sits beside the Blind and SEES the same panel, with the module built from real, coloured parts; across the table, past
+//           the side of the bomb, he sees the Mute.
+//   Mute  — on the other side of the table, reads a real open book (two pages, he turns them). A long press puts the book down in
+//           front of him: he sees the table, the back of the bomb, the Blind and the Deaf behind it, has two hands with five fingers to
+//           make numbers and signs with, and turns his head by dragging. The Deaf sees all of that on his character, and the Mute sees
+//           the Deaf's head.
 //
 
 // It is only a view of the shared game state (same rules as the interface); nothing here decides anything.
@@ -63,23 +63,25 @@ function stepPool(p, dt) {
 }
 
 // The crew sits round one low table in the middle of the room, with the bomb in the middle of the table: a small case with its panel
-// standing up from it. Everybody sees everybody: the line between any two of them passes beside the bomb (or behind it), never through
-// it. The Blind and the Mute sit a little closer to each other than a perfect triangle, so the Deaf (who must see the panel AND the
-// Mute's hands) gets both of them in one picture with the bomb between them.
-//   Deaf  — the panel faces him (he is the one who reads it); ahead of him the Mute on his left and the Blind on his right. His eyes are
-//           a little higher than his character's, so he sees over the top of the panel to the Mute's raised hands.
-//   Blind — at the table on the Deaf's right, his hands resting on it beside the bomb (what he "feels" is the panel, in the dark).
-//   Mute  — across, a step back from the table so the book in his hands never knocks into it; he sees the back of the bomb with the
-//           Deaf and the Blind on either side of it. He signs with his hands up high, above the bomb, so the Deaf can see them.
+// standing up from it. The front of the bomb (its panel, the wires) is one side of the table, its back the other.
+//   Blind — right in front of the panel, his hands resting on the table at the foot of it (what he "feels" is that panel, in the dark).
+//   Deaf  — beside the Blind, on the same side, so he sees the same wires the Blind's hands are on. His eyes are where he leans in to
+//           look (over the Blind's shoulder, a little higher than his character's), so the panel is in front of him and readable.
+//   Mute  — on the other side, a step back from the table so the book in his hands never knocks into it: he sees the back of the bomb,
+//           with the Blind and the Deaf behind it. The front is turned a little away from straight across, so the Deaf sees the Mute
+//           past the side of the panel, and the Mute sees the two of them past it too. He signs with his hands up high, so the Deaf
+//           sees them over the top of the bomb.
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const TABLE_AT = CENTER.clone(); const TABLE_R = 0.92; const TABLE_H = 0.45;
-const CREW_SC = 1.2; const SEAT_R = 1.85; const MUTE_R = 2.45;                  // how big the crew is, how far they sit from the middle of the table
+const CREW_SC = 1.2; const MUTE_R = 2.45;                                        // how big the crew is; how far the Mute sits from the middle of the table
 const around = (deg, r) => new THREE.Vector3(TABLE_AT.x + Math.sin((deg * Math.PI) / 180) * r, 0, TABLE_AT.z + Math.cos((deg * Math.PI) / 180) * r);
-const DEAF_AT = around(-55, SEAT_R); const BLIND_AT = around(70, SEAT_R);       // (the Mute is at 180)
+const FRONT = 35;                                                                // which way the panel faces (degrees round the table; the Mute is at 180)
+const BLIND_AT = around(FRONT, 1.8);                                             // right in front of the panel
+const DEAF_AT = around(FRONT + 44, 2.5);                                         // next to him (their cushions just don't touch)
 // the bomb: a case with a tall panel hinged on top of it and leaning back (built at full size, then made smaller to fit on the table)
 const BOMB_SC = 0.48;
 const BOMB_AT = new THREE.Vector3(TABLE_AT.x, TABLE_H, TABLE_AT.z);
-const BOMB_YAW = Math.atan2(DEAF_AT.x - BOMB_AT.x, DEAF_AT.z - BOMB_AT.z);       // the panel faces the Deaf
+const BOMB_YAW = Math.atan2(BLIND_AT.x - BOMB_AT.x, BLIND_AT.z - BOMB_AT.z);     // the panel faces the Blind
 const PANEL_W = 2.56; const PANEL_H = 2.16; const LEAN = 0.55;
 const PIVOT = new THREE.Vector3(0, 0.5, 0.6);                                   // the hinge, on the case (bomb coordinates)
 const PC = new THREE.Vector3(0, PIVOT.y + (PANEL_H / 2) * Math.cos(LEAN), PIVOT.z - (PANEL_H / 2) * Math.sin(LEAN));   // middle of the panel
@@ -92,15 +94,16 @@ const DEAF_FACE = faceBomb(DEAF_AT);                                            
 const PANEL_TURNED = PANEL_WORLD.clone().sub(BOMB_AT).applyAxisAngle(Y_AXIS, BOMB_YAW).add(BOMB_AT);   // the middle of the panel once the bomb is turned
 const NRM_TURNED = NRM.clone().applyAxisAngle(Y_AXIS, BOMB_YAW);
 const BOOK_TILT = 0.5;                                                          // the Mute's book leans back this much on its stand
-// the Mute: his place, his book on the floor in front of him, his eyes, and where he looks when the book is down (the bomb, with the others on either side)
+// the Mute: his place, his book on the floor in front of him, his eyes, and where he looks when the book is down (the back of the bomb
+// and, a little to his left, the Blind and the Deaf behind it)
 const DESK_Y = 0; const MUTE_AT = around(180, MUTE_R).setY(DESK_Y); const MUTE_SC = CREW_SC;
 const BOOK_AT = new THREE.Vector3(MUTE_AT.x, DESK_Y, MUTE_AT.z + 0.8);
 const EYE = new THREE.Vector3(MUTE_AT.x, DESK_Y + 1.15, MUTE_AT.z - 0.35);
-const DESK_FOV = 70; const DESK_LOOK = new THREE.Vector3(TABLE_AT.x + 0.15, 1.0, TABLE_AT.z);    // (a hair toward the Blind: both others fit)
+const DESK_FOV = 70; const DESK_LOOK = new THREE.Vector3(TABLE_AT.x + 0.8, 1.0, TABLE_AT.z);
 // where the camera sits for each role (the fov is worked out from the size of the screen; the Mute's is worked out in fit())
-const DEAF_EYE = DEAF_AT.clone().setY(1.3);                                     // (above his character's eyes: he looks over the panel's top)
-const DEAF_AIM = new THREE.Vector3().lerpVectors(PANEL_TURNED, MUTE_AT.clone().setY(1.1), 0.05);   // the bomb, turned a hair toward the Mute (his signs)
-const DEAF_HFOV = 88;                                                           // how wide his picture opens (degrees, across): the bomb and both others
+const DEAF_EYE = around(FRONT + 32, 2.15).setY(1.55);                           // (leaning in toward the Blind, above his own eyes)
+const DEAF_AIM = new THREE.Vector3().lerpVectors(PANEL_TURNED, MUTE_AT.clone().setY(1.6), 0.13);   // the panel, turned a little toward the Mute (his signs)
+const DEAF_HFOV = 72;                                                          // how wide his picture opens (degrees, across): the panel and the Mute's hands
 const RIG = {
   deaf: { pos: DEAF_EYE.clone(), look: DEAF_AIM.clone(), fitW: 2 * Math.tan((DEAF_HFOV * Math.PI) / 360) * DEAF_EYE.distanceTo(DEAF_AIM) },     // his own eyes: where his character sits for the Mute
   blind: { pos: PANEL_TURNED.clone().addScaledVector(NRM_TURNED, 3.9 * BOMB_SC), look: PANEL_TURNED.clone(), fitW: 2.72 * BOMB_SC },
@@ -505,8 +508,8 @@ export function createWorld(host, opts) {
     hemi.visible = key.visible = rim.visible = !blind;
     scene.environment = blind ? null : envMap;
     Object.values(chars).forEach((c) => { c.g.visible = false; });
-    // Deaf's world: the bomb ahead of him, the Blind in front of it on his right, the Mute across from him
-    // Mute's world (book down): the back of the bomb, the Blind on one side of it and the Deaf on the other, both facing the bomb
+    // Deaf's world: the panel ahead of him, the Blind right beside him in front of it, the Mute across the table past its side
+    // Mute's world (book down): the back of the bomb, the Blind and the Deaf behind it, both facing the bomb
     if (role === 'deaf') { put('blind', BLIND_AT, faceBomb(BLIND_AT), CREW_SC); put('mute', MUTE_AT, 0, MUTE_SC); }
     if (mute) { put('blind', BLIND_AT, faceBomb(BLIND_AT), CREW_SC); put('deaf', DEAF_AT, faceBomb(DEAF_AT), CREW_SC); ensureCss(); }
     if (css) css.domElement.style.display = mute ? '' : 'none';
